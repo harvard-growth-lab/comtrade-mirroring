@@ -7,9 +7,10 @@ import pandas as pd
 import typing
 import glob
 import pyarrow.parquet as pq
+import atlas_common_data
 import shutil
 from datetime import datetime
-from src.utils.logging import get_logger
+from mirror.src.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
@@ -33,6 +34,7 @@ class AtlasCleaning(object):
         "S2",
         "S3",
         "ST",
+        "EB10",
     ]
 
     HIERARCHY_LEVELS = {
@@ -49,6 +51,7 @@ class AtlasCleaning(object):
         "S2": (0, 2, 4),
         "S3": (0, 2, 4),
         "ST": (0, 2, 4),
+        "EB10": (0, 2, 4, 6),
     }
 
     REGIONAL_GROUP_TYPES = ["world", "region", "subregion"]
@@ -119,10 +122,9 @@ class AtlasCleaning(object):
             "final_output_path": self.final_output_path,
             # used for comparison to atlas production data and generated data
             "comparison_file_path": self.comparison_file_path,
-            "atlas_common_path": self.atlas_common_path,
             "product_classification": self.product_classification,
         }
-
+    
     def _setup_paths(self):
         paths = [
             self.data_path,
@@ -136,6 +138,8 @@ class AtlasCleaning(object):
     def get_product_class_system(self):
         if self.product_classification in ["S1", "S2", "S3", "SITC"]:
             return "SITC"
+        if self.product_classification in ["EB10"]:
+            return "HS"
         else:
             return "HS"
 

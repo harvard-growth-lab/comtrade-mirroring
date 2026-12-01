@@ -1,5 +1,6 @@
 import pandas as pd
-from src.utils.logging import get_logger
+from mirror.src.utils.logging import get_logger
+import atlas_common_data
 
 logger = get_logger(__name__)
 
@@ -11,28 +12,37 @@ def standardize_historical_country_codes(df: pd.DataFrame) -> pd.DataFrame:
     The function modifies the DataFrame in-place by:
     - Filtering out trade records between DEU and DDR (considered internal trade)
     - Mapping legacy ISO codes to their current standard equivalents
-        - Consolidating German country codes (DEU/DDR) to modern Germany (DEU)
-        - Consolidating Soviet Union codes (RUS/SUN) to Russia (RUS)
-        - Consolidating South African Union code (ZA1) to South Africa (ZAF)
-
-    Country code mappings:
-    - DEU, DDR → DEU (Germany)
-    - RUS, SUN → RUS (Russia/Soviet Union)
-    - ZA1 → ZAF (South Africa)
     """
+
+    # remove because trade with self
     df = df[~((df["reporter_iso"] == "DEU") & (df["partner_iso"] == "DDR"))]
     df = df[~((df["reporter_iso"] == "DDR") & (df["partner_iso"] == "DEU"))]
 
-    df.loc[df["partner_iso"].isin(["DEU", "DDR"]), "partner_iso"] = "DEU"
-    df.loc[df["reporter_iso"].isin(["DEU", "DDR"]), "reporter_iso"] = "DEU"
-
-    df.loc[df["partner_iso"].isin(["RUS", "SUN"]), "partner_iso"] = "RUS"
-    df.loc[df["reporter_iso"].isin(["RUS", "SUN"]), "reporter_iso"] = "RUS"
-
-    df.loc[df["reporter_iso"].isin(["ZA1"]), "reporter_iso"] = "ZAF"
-    df.loc[df["partner_iso"].isin(["ZA1"]), "partner_iso"] = "ZAF"
+    for country in ['reporter_iso', 'partner_iso']:
+        df.loc[df[country].isin(["DDR"]), country] = "DEU"
+        df.loc[df[country].isin(["SUN"]), country] = "RUS"
+        df.loc[df[country].isin(["ZA1"]), country] = "ZAF"
+        df.loc[df[country].isin(["ESH"]), country] = "MAR"
+        df.loc[df[country].isin(["PRI", "VIR"]), country] = "USA"
+        df.loc[df[country].isin(["GUF", "MYT", "REU", "MTQ", "GLP"]), country] = "FRA"
+        df.loc[df[country].isin(["VDR"]), country] = "VNM"
+        df.loc[df[country].isin(["YMD"]), country] = "YEM"
+        df.loc[df[country].isin(["PCZ"]), country] = "PAN"
     return df
 
+def include_country_set(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    """
+    countries = atlas_common_data.load_countries()
+    wld_row = pd.DataFrame([{"iso3_code": "WLD"}])
+    countries = pd.concat([countries, wld_row], ignore_index=True)
+    if countries.iso3_code.nunique() != 235:
+        raise ValueError("wrong number of countries, update atlas common data")
+    df = df[df.reporter_iso.isna() | df.reporter_iso.isin(countries['iso3_code'])]
+    df = df[df.partner_iso.isna() | df.partner_iso.isin(countries['iso3_code'])]
+    if df.reporter_iso.nunique() >= 235 and df.partner_iso.nunique() >= 235:
+        raise ValueError("wrong number of countries, merge failed")
+    return df
 
 def handle_ans_and_other_asia_to_taiwan_recoding(
     df: pd.DataFrame, ans_partners: pd.DataFrame
@@ -54,7 +64,7 @@ def handle_ans_and_other_asia_to_taiwan_recoding(
 
     ans_partners = ans_partners["PartnerCodeIsoAlpha3"].tolist()
     df.loc[df["partner_iso"].isin(ans_partners), "partner_iso"] = "ANS"
-    df.loc[df["partner_iso"].isna(), "partner_iso"] = "ANS"
+    df.loc[df["partner_iso"].isna(), "partner_iso"] = "ANS"        
     return df, ans_partners
 
 

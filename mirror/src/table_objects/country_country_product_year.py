@@ -1,12 +1,12 @@
 import pandas as pd
-from src.objects.base import AtlasCleaning
+from mirror.src.objects.base import AtlasCleaning
 import os
 from pathlib import Path
 import numpy as np
 from time import gmtime, strftime, localtime
-from src.utils.country_edge_cases import handle_ven_oil, handle_sau_9999_category
-from src.objects.concordance_table import ConcordanceTable
-from src.utils.logging import get_logger
+from mirror.src.utils.country_edge_cases import handle_ven_oil, handle_sau_9999_category
+from mirror.src.objects.concordance_table import ConcordanceTable
+from mirror.src.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
@@ -21,6 +21,7 @@ class CountryCountryProductYear(AtlasCleaning):
         - Reconciles export/import discrepancies at commodity level
         - Reweights values to match country totals
     """
+    SERVICES_CLASSIFICATIONS = ["EB10"]
 
     EXPORT_FLOW_CODE = 2
     IMPORT_FLOW_CODE = 1
@@ -29,9 +30,9 @@ class CountryCountryProductYear(AtlasCleaning):
         "H1": "270900",
         "H2": "270900",
         "H3": "270900",
-        "H6": "270900",
         "H4": "270900",
         "H5": "270900",
+        "H6": "270900",
         "S1": "3230",
         "S2": "3230",
         "SITC": "3230",
@@ -42,12 +43,13 @@ class CountryCountryProductYear(AtlasCleaning):
         "H1": ["XXXXXX", "999999"],
         "H2": ["XXXXXX", "999999"],
         "H3": ["XXXXXX", "999999"],
-        "H6": ["XXXXXX", "999999"],
         "H4": ["XXXXXX", "999999"],
         "H5": ["XXXXXX", "999999"],
+        "H6": ["XXXXXX", "999999"],
         "S1": ["XXXX", "9999"],
         "S2": ["XXXX", "9999"],
         "SITC": ["XXXX", "9999"],
+        "EB10": ["XXXXXX", "10.1.2"],
     }
     TRADE_DATA_DISCREPANCIES = 0
     NOT_SPECIFIED = 1
@@ -64,6 +66,7 @@ class CountryCountryProductYear(AtlasCleaning):
         self.df = self.load_parquet(
             f"intermediate", f"{self.product_classification}_{self.year}_preprocessed"
         )
+
         self.df = self.df.rename(columns={"commodity_code": "commoditycode"})
         if self.product_classification.startswith("H"):
             self.df.loc[self.df["commoditycode"].str[:4] == "9999", "commoditycode"] = (
@@ -105,10 +108,11 @@ class CountryCountryProductYear(AtlasCleaning):
             columns={
                 "reweighted_value": "value_final",
                 "export_value": "value_exporter",
+                # import value is raw reported value before calculated CIF is subtracted
                 "import_value": "value_importer",
             }
         )
-        if self.year > 2019:
+        if self.year > 2019 and self.product_classification not in self.SERVICES_CLASSIFICATIONS:
             ven_opec = handle_ven_oil(
                 self.year,
                 self.df,
@@ -184,7 +188,7 @@ class CountryCountryProductYear(AtlasCleaning):
             ]
         ]
 
-        self.df = self.df[~(self.df.trade_value < 1_000)]
+        # self.df = self.df[~(self.df.trade_value < 1_000)]
 
         self.df = (
             self.df.groupby(
@@ -193,6 +197,7 @@ class CountryCountryProductYear(AtlasCleaning):
             .agg("sum")
             .reset_index()
         )
+
 
         reported_exports = self.df[self.df.trade_flow == self.EXPORT_FLOW_CODE]
         reported_imports = self.df[self.df.trade_flow == self.IMPORT_FLOW_CODE]
@@ -205,6 +210,7 @@ class CountryCountryProductYear(AtlasCleaning):
             suffixes=("_reporting_exp", "_reporting_imp"),
         )
 
+
         # Handle asymmetrical imports/exports
         self.df["reporter_iso_reporting_exp"] = self.df[
             "reporter_iso_reporting_exp"
@@ -212,6 +218,7 @@ class CountryCountryProductYear(AtlasCleaning):
         self.df["partner_iso_reporting_exp"] = self.df[
             "partner_iso_reporting_exp"
         ].combine_first(self.df["reporter_iso_reporting_imp"])
+
 
         self.df = self.df.drop(
             columns=[
@@ -221,6 +228,8 @@ class CountryCountryProductYear(AtlasCleaning):
                 "partner_iso_reporting_imp",
             ]
         )
+        
+        # each row represents the 
         self.df = self.df.rename(
             columns={
                 "trade_value_reporting_exp": "export_value",
@@ -233,6 +242,7 @@ class CountryCountryProductYear(AtlasCleaning):
         self.df[["export_value", "import_value"]] = self.df[
             ["export_value", "import_value"]
         ].fillna(0)
+
 
         self.df = self.df.merge(
             self.ccy[
@@ -247,7 +257,9 @@ class CountryCountryProductYear(AtlasCleaning):
             on=["importer", "exporter"],
             how="left",
         )
-        self.df["import_value"] = self.df["import_value"] * (1 - self.df["cif_ratio"])
+
+        self.df['cif_ratio'] = self.df['cif_ratio'].fillna(0)
+        self.df["import_value_less_cif"] = self.df["import_value"] * (1 - self.df["cif_ratio"])
         self.df = self.df.drop(columns=["cif_ratio"])
         self.df = self.df.fillna(0.0)
 
@@ -261,11 +273,11 @@ class CountryCountryProductYear(AtlasCleaning):
         self.df["trade_score"] = (
             1
             * (
-                (1 * (self.df["export_value"] > 0) + 1 * (self.df["import_value"] > 0))
+                (1 * (self.df["export_value"] > 0) + 1 * (self.df["import_value_less_cif"] > 0))
                 > 1
             )
             + 1 * (self.df["export_value"] > 0)
-            + 2 * (self.df["import_value"] > 0)
+            + 2 * (self.df["import_value_less_cif"] > 0)
         )
 
     def assign_reliability_scores(self) -> None:
@@ -306,16 +318,16 @@ class CountryCountryProductYear(AtlasCleaning):
             (
                 (
                     (self.df["exporter_weight"] * self.df["export_value"])
-                    + ((1 - self.df["importer_weight"]) * self.df["import_value"])
+                    + ((1 - self.df["importer_weight"]) * self.df["import_value_less_cif"])
                 )
                 * ((self.df["trade_score"] == 4) * (self.df["reliability"] == 4))
             )
             + (
-                self.df["import_value"]
+                self.df["import_value_less_cif"]
                 * ((self.df["trade_score"] == 2) * (self.df["reliability"] == 2))
             )
             + (
-                self.df["import_value"]
+                self.df["import_value_less_cif"]
                 * ((self.df["trade_score"] == 2) * (self.df["reliability"] == 4))
             )
             + (
@@ -327,7 +339,7 @@ class CountryCountryProductYear(AtlasCleaning):
                 * ((self.df["trade_score"] == 1) * (self.df["reliability"] == 4))
             )
             + (
-                self.df["import_value"]
+                self.df["import_value_less_cif"]
                 * ((self.df["trade_score"] == 4) * (self.df["reliability"] == 2))
             )
             + (
@@ -336,11 +348,11 @@ class CountryCountryProductYear(AtlasCleaning):
             )
             + (
                 0.5
-                * (self.df["export_value"] + self.df["import_value"])
+                * (self.df["export_value"] + self.df["import_value_less_cif"])
                 * ((self.df["trade_score"] == 4) * (self.df["reliability"] == 0))
             )
             + (
-                self.df["import_value"]
+                self.df["import_value_less_cif"]
                 * ((self.df["trade_score"] == 2) * (self.df["reliability"] == 0))
             )
             + (
@@ -348,7 +360,7 @@ class CountryCountryProductYear(AtlasCleaning):
                 * ((self.df["trade_score"] == 1) * (self.df["reliability"] == 0))
             )
             + (
-                self.df["import_value"]
+                self.df["import_value_less_cif"]
                 * ((self.df["trade_score"] == 2) * (self.df["reliability"] == 1))
             )
             + (
@@ -387,6 +399,7 @@ class CountryCountryProductYear(AtlasCleaning):
         ).fillna(0)
         reweight_df = reweight_df.rename(columns={"commodity_code": "commoditycode"})
 
+
         # determine if data trade discrepancies
         reweight_df["reporting_inconsistency_type_1"] = (
             (
@@ -422,13 +435,13 @@ class CountryCountryProductYear(AtlasCleaning):
             reweight_df["ccy_trade"] - reweight_df["ccpy_trade"]
         ) * reweight_df["has_trade_data_discrepancy"]
 
-        reweight_df["value_less_discrep"] = (
+        reweight_df["ccy_value_less_discrep"] = (
             reweight_df["ccy_trade"] - reweight_df["trade_discrepancy_value"]
         )
 
-        self.df.loc[self.df.final_value > 1000, "reweighted_value"] = self.df[
-            "final_value"
-        ]
+        # VR = VF :- VF:*(VF:<1000)
+        self.df.loc[self.df.final_value > 1000, "reweighted_value"] = self.df.loc[self.df.final_value > 1000, "final_value"]
+        self.df['reweighted_value'] = self.df['reweighted_value'].fillna(0)
 
         self.df["reweighted_value_ratio"] = self.df["reweighted_value"] / (
             self.df.groupby(["exporter", "importer"])["reweighted_value"].transform(
@@ -437,15 +450,15 @@ class CountryCountryProductYear(AtlasCleaning):
         )
 
         self.df = self.df.merge(
-            reweight_df[["exporter", "importer", "value_less_discrep"]],
+            reweight_df[["exporter", "importer", "ccy_value_less_discrep"]],
             on=["exporter", "importer"],
             how="outer",
         )
         self.df["reweighted_value"] = (
-            self.df["reweighted_value_ratio"] * self.df["value_less_discrep"]
+            self.df["reweighted_value_ratio"] * self.df["ccy_value_less_discrep"]
         )
 
-        self.df = self.df.drop(columns=["value_less_discrep", "reweighted_value_ratio"])
+        self.df = self.df.drop(columns=["ccy_value_less_discrep", "reweighted_value_ratio"])
 
         reweight_df = reweight_df[["exporter", "importer", "trade_discrepancy_value"]]
         trade_discrepancy_values = reweight_df[

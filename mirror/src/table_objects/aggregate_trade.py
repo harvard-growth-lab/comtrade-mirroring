@@ -4,14 +4,16 @@ import os
 import pandas as pd
 from sys import argv
 import numpy as np
-from src.utils.logging import get_logger
+from mirror.src.utils.logging import get_logger
+import atlas_common_data
 
 logger = get_logger(__name__)
 
-from src.objects.base import AtlasCleaning
-from src.utils.handle_iso_codes_recoding import (
+from mirror.src.objects.base import AtlasCleaning
+from mirror.src.utils.handle_iso_codes_recoding import (
     handle_ans_and_other_asia_to_taiwan_recoding,
     standardize_historical_country_codes,
+    include_country_set,
 )
 
 
@@ -44,32 +46,56 @@ class AggregateTrade(AtlasCleaning):
             "S2": "9310",
             "S3": "9310",
             "ST": "9310",
+            "EB10": "10.1.2",
         }
+        self.prod_class_total_code = {
+            "HS": "TOTAL",
+            "H0": "TOTAL",
+            "H1": "TOTAL",
+            "H2": "TOTAL",
+            "H3": "TOTAL",
+            "H6": "TOTAL",
+            "H4": "TOTAL",
+            "H5": "TOTAL",
+            "SITC": "TOTAL",
+            "S1": "TOTAL",
+            "S2": "TOTAL",
+            "S3": "TOTAL",
+            "ST": "TOTAL",
+            "EB10": "200",
+        }
+
         self.product_class = product_class
 
     def run_aggregate_trade(self) -> None:
         self.df = self.load_downloaded_trade_file()
+
         if self.df.empty:
             self.missing_data = True
             return
         self.df, self.ans_partners = handle_ans_and_other_asia_to_taiwan_recoding(
             self.df, self.ans_partners
         )
+
         self.enforce_commodity_code_length()
 
         self.filter_data()
 
         if self.product_class in ["S1", "S2", "S3"]:
             self.product_class_system = "SITC"
+
+        self.df = standardize_historical_country_codes(self.df)
+        self.df = include_country_set(self.df)
+
         self.save_parquet(
             self.df, "intermediate", f"{self.product_class}_{self.year}_preprocessed"
         )
 
         self.df = self.df[self.df["trade_flow"].isin([1, 2])]
+
         self.flag_unspecified_products()
-
-        self.df = standardize_historical_country_codes(self.df)
-
+        loc_classification = atlas_common_data.load_countries()
+        
         # returns bilateral data
         df_0 = self.create_bilateral_trade_matrix(0)
         df_4 = self.create_bilateral_trade_matrix(4)
@@ -125,7 +151,6 @@ class AggregateTrade(AtlasCleaning):
             - "X" (Export) → 2
             - "RM" (Re-import) → 3
             - "RX" (Re-export) → 4
-
         """
         if self.product_class_system == "SITC":
             try:
@@ -148,12 +173,15 @@ class AggregateTrade(AtlasCleaning):
         """
         codes = self.df.loc[:, "commodity_code"].astype(str)
         levels = self.df.loc[:, "product_level"].astype(int)
-
+        
         padded_codes = [
-            code.zfill(0 if code == "TOTAL" else level)
+            code.zfill(0 if code == self.prod_class_total_code[self.product_class] else level)
             for code, level in zip(codes, levels)
         ]
         self.df.loc[:, "commodity_code"] = padded_codes
+        
+        if self.prod_class_total_code[self.product_class] == "200":
+            self.df.loc[self.df.commodity_code=="200", "product_level"] = 0
 
     def flag_unspecified_products(self) -> None:
         """
@@ -195,7 +223,7 @@ class AggregateTrade(AtlasCleaning):
             .agg({"trade_value": "sum", "reporter_ansnoclas": "sum"})
             .reset_index()
         )
-
+        
         df = df[
             [
                 "reporter_iso",
@@ -205,7 +233,7 @@ class AggregateTrade(AtlasCleaning):
                 "trade_flow",
             ]
         ]
-
+        
         # generates one obs per unique pair of reporter and partner for both
         df = df.pivot_table(
             index=["reporter_iso", "partner_iso"],

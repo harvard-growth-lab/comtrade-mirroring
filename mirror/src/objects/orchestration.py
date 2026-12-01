@@ -5,35 +5,30 @@ import argparse
 import pandas as pd
 from time import strftime, localtime
 from datetime import datetime
+import atlas_common_data
 
-from user_config import (
+from mirror.src.utils.handle_config import (
     get_paths_config,
-    get_classifications,
-    PROCESSING_STEPS,
-    validate_config,
-    print_config_summary,
-    LOG_LEVEL,
-    get_data_version,
 )
 
-from src.utils.CIF_calculations import compute_distance
-from src.objects.base import AtlasCleaning
-from src.table_objects.aggregate_trade import AggregateTrade
-from src.table_objects.trade_analysis_cleaner import TradeAnalysisCleaner
-from src.table_objects.trade_data_reconciler import TradeDataReconciler
-from src.table_objects.country_country_product_year import CountryCountryProductYear
-from src.utils.classification_handler import (
+from mirror.src.utils.CIF_calculations import compute_distance
+from mirror.src.objects.base import AtlasCleaning
+from mirror.src.table_objects.aggregate_trade import AggregateTrade
+from mirror.src.table_objects.trade_analysis_cleaner import TradeAnalysisCleaner
+from mirror.src.table_objects.trade_data_reconciler import TradeDataReconciler
+from mirror.src.table_objects.country_country_product_year import CountryCountryProductYear
+from mirror.src.utils.classification_handler import (
     sitc_and_skip_processing,
     handle_product_classification,
 )
-from src.utils.logging import get_logger
+from mirror.src.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
 
-def create_ingestion_attrs(classification, start_year, end_year):
+def create_ingestion_attrs(classification, start_year, end_year, base_attrs):
     """Create ingestion attributes for a specific classification and year range"""
-    base_config = get_paths_config()
+    base_config = get_paths_config(base_attrs)
 
     return {
         "start_year": start_year,
